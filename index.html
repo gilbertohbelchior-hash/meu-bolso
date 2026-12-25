@@ -179,15 +179,19 @@ const cardUsed=cid=>sum(S.buys.filter(b=>b.card===cid).map(b=>buyLeft(b).left));
 
 /* ---------- financiamentos ---------- */
 function pmtOf(P,i,n){return i?P*i/(1-Math.pow(1+i,-n)):P/n}
-function inst(l,k){const i=l.rate/100;if(l.sys==='sac'){const A=l.principal/l.n;return A+(l.principal-A*(k-1))*i}return pmtOf(l.principal,i,l.n)}
-function loanInfo(l){const i=l.rate/100,P=l.principal,n=l.n,k=Math.min(l.paid,n);let bal,remInt=0;
- if(l.sys==='sac'){const A=P/n;bal=P-A*k;let b=bal;for(let j=k;j<n;j++){remInt+=b*i;b-=A}}
- else{const p=pmtOf(P,i,n);bal=i?P*Math.pow(1+i,k)-p*(Math.pow(1+i,k)-1)/i:P-p*k;remInt=p*(n-k)-bal}
- return{next:k<n?inst(l,k+1):0,bal:Math.max(0,bal),remInt:Math.max(0,remInt),left:n-k,end:addM(l.start,n-1),nextM:k<n?addM(l.start,k):null,totalPaid:sum([...Array(k)].map((_,j)=>inst(l,j+1)))}}
-function simulate(l,X){const i=l.rate/100,info=loanInfo(l),B=info.bal-X;if(B<=0)return{quit:true};
- if(l.sys==='sac'){const A=l.principal/l.n,n2=Math.ceil(B/A-1e-9);let b=B,int=0;for(let j=0;j<n2;j++){int+=b*i;b-=A}return{n2,saveM:info.left-n2,saveI:info.remInt-int,newPmt:B/info.left+B*i}}
- const p=pmtOf(l.principal,i,l.n);const n2=i?Math.ceil(-Math.log(1-B*i/p)/Math.log(1+i)-1e-9):Math.ceil(B/p);const int=Math.max(0,p*n2-B);
- return{n2,saveM:info.left-n2,saveI:info.remInt-int,newPmt:pmtOf(B,i,info.left)}}
+const schedC=new Map();
+function sched(l){const key=[l.principal,l.rate,l.n,l.paid,l.sys,l.idx,l.tr,l.balNow,l.balAt,l.fees].join('|');let r=schedC.get(key);if(r)return r;
+ const i=(l.rate||0)/100,t=l.idx==='tr'?(l.tr||0)/100:0,n=l.n,f=l.fees||0,ba=l.balNow>0?(l.balAt??l.paid):-1;r=[];let B=l.principal;
+ for(let k=1;k<=n;k++){if(k===ba+1)B=l.balNow;const c=B*t;B+=c;const rem=n-k+1,ju=B*i,am=l.sys==='sac'?B/rem:pmtOf(B,i,rem)-ju;B=Math.max(0,B-am);r.push({k,val:am+ju+f,ju,am,c,bal:B})}
+ if(schedC.size>300)schedC.clear();schedC.set(key,r);return r}
+function inst(l,k){const r=sched(l)[k-1];return r?r.val:0}
+function loanInfo(l){const r=sched(l),k=Math.min(l.paid,l.n),fut=r.slice(k);
+ const bal=l.balNow>0&&(l.balAt??l.paid)===k?l.balNow:(k?r[k-1].bal:l.principal);
+ return{next:fut[0]?fut[0].val:0,bal,remInt:sum(fut.map(x=>x.ju)),corr:sum(fut.map(x=>x.c)),left:l.n-k,end:addM(l.start,l.n-1),nextM:k<l.n?addM(l.start,k):null,totalPaid:sum(r.slice(0,k).map(x=>x.val))}}
+function simulate(l,X){const info=loanInfo(l),B=info.bal-X;if(B<=0)return{quit:true};
+ const cost=c=>{const x=loanInfo(c);return x.remInt+x.corr};const mk=n=>({...l,balNow:B,balAt:l.paid,n:l.paid+n});
+ let n2=info.left;for(let m=1;m<=info.left;m++){if(loanInfo(mk(m)).next<=info.next+0.005){n2=m;break}}
+ return{n2,saveM:info.left-n2,saveI:info.remInt+info.corr-cost(mk(n2)),newPmt:loanInfo(mk(info.left)).next}}
 const loanInMonth=(l,m)=>{const k=diffM(l.start,m)+1;return k>=1&&k<=l.n?{k,val:inst(l,k),paid:k<=l.paid}:null};
 
 /* ---------- agregações ---------- */
@@ -218,10 +222,11 @@ function put(kind,item){if(kind==='cfg')S.cfg=item;else{const a=S[kind],i=a.find
 function del(kind,id){S[kind]=S[kind].filter(x=>x.id!==id);if(mode==='sb'){const p=kind+'/'+id;dbw(p,()=>sb.from('mb_items').delete().eq('kind',kind).eq('id',id).then(chk))}else if(mode==='local')persistLocal()}
 function wipeAll(){for(const k of KINDS)for(const x of [...S[k]])del(k,x.id)}
 function saveAll(){put('cfg',S.cfg);for(const k of KINDS)for(const x of S[k])put(k,x)}
-function guard(fn){if(mode!=='demo')return fn();
+let guardOpen=false;
+function guard(fn){if(mode!=='demo')return fn();guardOpen=true;
  openSheet(`<h3>Começar com seus dados?</h3><p>O que você vê agora são dados de exemplo. Quer apagar os exemplos e começar do zero, ou manter os exemplos para editar?</p><div class="acts"><button class="btn" id="z0">Começar do zero</button><button class="btn sec" id="z1">Manter exemplos</button></div>`);
- $('#z0').onclick=()=>{mode=realMode;for(const k of KINDS)S[k]=[];saveAll();closeSheet();render();fn()};
- $('#z1').onclick=()=>{mode=realMode;saveAll();closeSheet();render();fn()}}
+ $('#z0').onclick=()=>{mode=realMode;for(const k of KINDS)S[k]=[];saveAll();closeSheet();fn();render()};
+ $('#z1').onclick=()=>{mode=realMode;saveAll();closeSheet();fn();render()}}
 
 const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),ms))]);
 const SB_URL='https://bocaylvsroxbpooifefz.supabase.co',SB_KEY='sb_publishable_oOxh9sRCesSt1Uok2VTM0w_DKQzKszV';
@@ -310,9 +315,9 @@ function form(title,fields,vals,onSave,onDel){
  $('#fcan').onclick=closeSheet;
  if(onDel)$('#fdel').onclick=()=>{if($('#fdel').dataset.c){onDel();closeSheet();render()}else{$('#fdel').dataset.c=1;$('#fdel').textContent='Confirmar exclusão'}};
  const flat=fields.flat();
- $('#frm').onsubmit=e=>{e.preventDefault();const o={};
+ $('#frm').onsubmit=e=>{e.preventDefault();guardOpen=false;const o={};
   for(const f of flat){const el=$('#sheet').querySelector(`[data-k="${f.k}"]`);let v=f.t==='seg'?(el.querySelector('[aria-pressed=true]')||{}).dataset?.v:el.value;if(f.t==='num'||f.t==='int')v=f.t==='int'?Math.round(num(v)):num(v);if(f.req&&(v===''||v==null||((f.t==='num'||f.t==='int')&&!(v>0)))){el.focus();toast('Preencha: '+f.l);return}o[f.k]=v}
-  if(onSave(o)!==false){closeSheet();render()}};
+  if(onSave(o)!==false&&!guardOpen){closeSheet();render()}};
  return $('#sheet')}
 
 /* ---------- formulários ---------- */
@@ -329,9 +334,9 @@ function buyForm(b){if(!S.cards.length&&mode!=='demo'){toast('Cadastre um cartã
   o=>guard(()=>{const c=card(o.card);if(!o.first)o.first=c?faturaOf(c,o.date):o.date.slice(0,7);put('buys',{...b,...o,id:b.id||nid()})}),b.id?()=>del('buys',b.id):null);
  const upd=()=>{const c=card(s.querySelector('[data-k=card]').value),d=s.querySelector('[data-k=date]').value;if(c&&d)s.querySelector('[data-k=first]').value=faturaOf(c,d)};
  if(!b.id){upd()}s.querySelector('[data-k=card]').onchange=upd;s.querySelector('[data-k=date]').onchange=upd}
-function loanForm(l){l=l||{kind:'Financiamento',sys:'price',paid:0,due:10,start:addM(curYM,1)};
- form(l.id?'Editar financiamento':'Novo financiamento / empréstimo',[{k:'name',l:'Nome',req:1,ph:'Ex.: Financiamento do carro'},{k:'kind',l:'Tipo',t:'seg',o:[['Financiamento','Financiamento'],['Empréstimo','Empréstimo']]},[{k:'principal',l:'Valor financiado (R$)',t:'num',req:1},{k:'rate',l:'Juros % ao mês',t:'num'}],[{k:'n',l:'Nº de parcelas',t:'int',req:1},{k:'paid',l:'Parcelas já pagas',t:'int'}],[{k:'start',l:'Mês da 1ª parcela',t:'month',req:1},{k:'due',l:'Dia do vencimento',t:'int',req:1}],{k:'sys',l:'Sistema de amortização',t:'seg',o:[['price','Price (parcela fixa)'],['sac','SAC (decrescente)']]}],l,
-  o=>{if(o.paid>o.n)o.paid=o.n;guard(()=>put('loans',{...l,...o,id:l.id||nid()}))},l.id?()=>del('loans',l.id):null)}
+function loanForm(l){l=l||{kind:'Financiamento',sys:'price',idx:'none',tr:0.14,paid:0,due:10,start:addM(curYM,1)};if(l.tr==null)l.tr=0.14;if(!l.idx)l.idx='none';const bal0=l.balNow||'';l={...l,balNow:bal0};
+ form(l.id?'Editar financiamento':'Novo financiamento / empréstimo',[{k:'name',l:'Nome',req:1,ph:'Ex.: Financiamento do carro'},{k:'kind',l:'Tipo',t:'seg',o:[['Financiamento','Financiamento'],['Empréstimo','Empréstimo']]},[{k:'principal',l:'Valor financiado (R$)',t:'num',req:1},{k:'rate',l:'Juros % ao mês',t:'num'}],[{k:'n',l:'Nº de parcelas',t:'int',req:1},{k:'paid',l:'Parcelas já pagas',t:'int'}],[{k:'start',l:'Mês da 1ª parcela',t:'month',req:1},{k:'due',l:'Dia do vencimento',t:'int',req:1}],{k:'sys',l:'Sistema de amortização',t:'seg',o:[['price','Price (parcela fixa)'],['sac','SAC (decrescente)']]},{k:'idx',l:'Correção monetária do saldo',t:'seg',o:[['none','Sem correção'],['tr','TR (mensal)']]},[{k:'tr',l:'TR mensal estimada (%)',t:'num'},{k:'fees',l:'Seguros e taxas por mês (R$)',t:'num'}],{k:'balNow',l:'Saldo devedor atual pelo extrato do banco (opcional)',t:'num',ph:'Deixe vazio para o app calcular'}],l,
+  o=>{if(o.paid>o.n)o.paid=o.n;if(o.balNow>0){if(o.balNow!==bal0||o.paid!==l.paid||l.balAt==null)o.balAt=o.paid;else o.balAt=l.balAt}else{o.balNow=0;o.balAt=null}guard(()=>put('loans',{...l,...o,id:l.id||nid()}))},l.id?()=>del('loans',l.id):null)}
 function billForm(b){b=b||{type:'out',day:10,cat:'Moradia'};
  const s=form(b.id?'Editar conta fixa':'Conta fixa / receita mensal',[{k:'type',l:'Tipo',t:'seg',o:[['out','Despesa mensal'],['in','Receita mensal']]},{k:'name',l:'Nome',req:1,ph:'Ex.: Aluguel'},[{k:'val',l:'Valor (R$)',t:'num',req:1},{k:'day',l:'Dia do vencimento',t:'int',req:1}],{k:'cat',l:'Categoria',t:'sel',o:cats(b.type)}],b,
   o=>guard(()=>put('bills',{paid:{},...b,...o,id:b.id||nid()})),b.id?()=>del('bills',b.id):null);
@@ -419,10 +424,10 @@ function vDebt(){let h=banner()+`<div class="sub">${[['cards','Cartões'],['loan
  else{h+=`<div class="acts" style="margin-bottom:14px;max-width:520px"><button class="btn" data-new="loan">Novo financiamento</button></div><div class="grid">`;
   if(!S.loans.length)h+='<section class="card"><div class="empty">Cadastre financiamentos e empréstimos para ver saldo devedor, juros e data de quitação.</div></section>';
   const byRate=[...S.loans].filter(l=>l.paid<l.n).sort((a,b)=>b.rate-a.rate);
-  for(const l of S.loans){const x=loanInfo(l);h+=`<section class="card"><h2><span>${esc(l.name)}</span><span class="tag">${esc(l.kind)} · ${l.sys==='sac'?'SAC':'Price'}</span></h2>
+  for(const l of S.loans){const x=loanInfo(l);h+=`<section class="card"><h2><span>${esc(l.name)}</span><span class="tag">${esc(l.kind)} · ${l.sys==='sac'?'SAC':'Price'}${l.idx==='tr'?' + TR':''}</span></h2>
    <div class="kpis" style="margin-top:0"><div><span class="mute">Saldo devedor</span><strong class="out">${brl(x.bal)}</strong></div><div><span class="mute">Próxima parcela${x.nextM?' ('+mS(x.nextM)+')':''}</span><strong>${brl(x.next)}</strong></div><div><span class="mute">Juros a pagar</span><strong>${brl(x.remInt)}</strong></div></div>
    <div class="prog" style="margin-top:12px"><span>${l.paid}/${l.n} parcelas pagas</span><span>${x.left?`Faltam ${x.left} meses · quita em ${mS(x.end)}`:'Quitado ✓'}</span></div><div class="bar"><i style="width:${l.paid/l.n*100}%"></i></div>
-   <p class="mute" style="margin:10px 0 0">${pct(l.rate)} ao mês (≈ ${pct((Math.pow(1+l.rate/100,12)-1)*100)} ao ano) · já pago ${brl(x.totalPaid)}</p>
+   <p class="mute" style="margin:10px 0 0">${pct(l.rate)} ao mês (≈ ${pct((Math.pow(1+l.rate/100,12)-1)*100)} ao ano) · já pago ${brl(x.totalPaid)}${l.idx==='tr'?` · TR estimada ${(l.tr||0).toLocaleString('pt-BR',{maximumFractionDigits:4})}% a.m., correção prevista de ${brl(x.corr)} no saldo`:''}${l.fees?` · seguros e taxas ${brl(l.fees)}/mês`:''}</p>${l.idx==='tr'?`<p class="mute" style="margin:6px 0 0">A TR muda todo mês, então os valores são estimativas. Para mais precisão, atualize o saldo devedor pelo extrato do banco em “Editar”${l.balNow>0?' (último saldo informado: '+brl(l.balNow)+')':''}.</p>`:''}
    <div class="acts" style="margin-top:12px">${x.left?`<button class="btn sm" data-ploan="${esc(l.id)}">Pagar parcela</button><button class="btn sm sec" data-sim="${esc(l.id)}">Simular amortização</button>`:''}<button class="btn sm sec" data-eloan="${esc(l.id)}">Editar</button>${l.paid?`<button class="btn sm sec" data-uloan="${esc(l.id)}">Desfazer</button>`:''}</div></section>`}
   h+='</div>';
   if(byRate.length>1)h+=`<section class="card" style="margin-top:16px"><h2><span>Qual quitar primeiro?</span></h2><p style="margin:0">Pelo método avalanche, sobras de dinheiro rendem mais quando vão para a dívida de maior juros: <b>${esc(byRate[0].name)}</b> (${pct(byRate[0].rate)} a.m.). Use “Simular amortização” para ver quanto economiza.</p></section>`}
@@ -516,7 +521,7 @@ function openNew(k){closeSheet();({out:()=>txForm({type:'out',date:M===curYM?tod
 
 function simSheet(l){const x=loanInfo(l);openSheet(`<h3>Simular amortização</h3><p class="mute">${esc(l.name)} · saldo devedor ${brl(x.bal)} · ${x.left} parcelas restantes</p><div class="f"><label for="simv">Valor extra para amortizar (R$)</label><input id="simv" inputmode="decimal" placeholder="Ex.: 5.000"></div><div id="simr" class="card" style="margin-bottom:12px">Digite um valor para ver o efeito.</div><div class="acts"><button class="btn sec" id="simc">Fechar</button></div>`);
  $('#simc').onclick=closeSheet;$('#simv').oninput=e=>{const v=num(e.target.value),r=$('#simr');if(!v){r.textContent='Digite um valor para ver o efeito.';return}const s=simulate(l,v);
-  r.innerHTML=s.quit?'<b>Esse valor quita o saldo devedor inteiro.</b>':`<p style="margin:0 0 8px"><b>Reduzindo o prazo</b> (mesma parcela): termina em ${s.n2} meses (${mS(addM(curYM,s.n2))}), <span class="in">${s.saveM} meses a menos</span> e economia de cerca de <b class="in">${brl(s.saveI)}</b> em juros.</p><p style="margin:0"><b>Reduzindo a parcela</b> (mesmo prazo): nova parcela aproximada de <b>${brl(s.newPmt)}</b> (hoje ${brl(x.next)}).</p><p class="mute" style="margin:8px 0 0">Valores estimados; confirme com o banco antes de amortizar.</p>`}}
+  r.innerHTML=s.quit?'<b>Esse valor quita o saldo devedor inteiro.</b>':`<p style="margin:0 0 8px"><b>Reduzindo o prazo</b> (mesma parcela): termina em ${s.n2} meses (${mS(addM(curYM,s.n2))}), <span class="in">${s.saveM} meses a menos</span> e economia de cerca de <b class="in">${brl(s.saveI)}</b> em juros${l.idx==='tr'?' e correção da TR':''}.</p><p style="margin:0"><b>Reduzindo a parcela</b> (mesmo prazo): nova parcela aproximada de <b>${brl(s.newPmt)}</b> (hoje ${brl(x.next)}).</p><p class="mute" style="margin:8px 0 0">Valores estimados; confirme com o banco antes de amortizar.</p>`}}
 
 /* ---------- render ---------- */
 const V={home:[vHome,heroHome],ext:[vExt,heroExt],debt:[vDebt,heroDebt],plan:[vPlan,heroPlan],ana:[vAna,heroAna],cal:[vCal,heroCal]};
